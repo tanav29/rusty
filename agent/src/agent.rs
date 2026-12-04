@@ -2,17 +2,19 @@ use colored::Colorize;
 use serde_json::{Value, json};
 
 use crate::tools::{execute_tool, get_tools};
+use crate::ui::Spinner;
 
 pub(crate) async fn run_agent(
     messages: &mut Vec<Value>,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let client = reqwest::Client::new();
-    let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_else(|_| "hello".to_string());
+    let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_else(|_| "local".to_string());
 
     let max_iterations = 20; // loop count
 
     for _iteration in 0..max_iterations {
         // Call the LLM
+        let spinner = Spinner::start("thinking");
         let response = client
             .post("http://localhost:9931/v1/chat/completions")
             .bearer_auth(&api_key)
@@ -27,6 +29,7 @@ pub(crate) async fn run_agent(
 
         let status = response.status();
         let response = response.json::<Value>().await?;
+        spinner.stop();
 
         if !status.is_success() {
             let detail = response["error"]["message"]
@@ -70,13 +73,29 @@ pub(crate) async fn run_agent(
                 }
             };
 
+            let spinner = Spinner::start(function_name.to_string());
+            let result = execute_tool(function_name, &args).await;
+            spinner.stop();
+
+            let failed = serde_json::from_str::<Value>(&result)
+                .ok()
+                .is_some_and(|value| {
+                    value.get("error").is_some()
+                        || value
+                            .get("exit_code")
+                            .and_then(Value::as_i64)
+                            .is_some_and(|code| code != 0)
+                });
+            let name = if failed {
+                function_name.red().bold()
+            } else {
+                function_name.green().bold()
+            };
+
             println!(
-                "  {} ({:?})",
-                function_name.black().bold(),
+                "• {name} ({:?})",
                 args, // on the few options like query, command, path
             );
-
-            let result = execute_tool(function_name, &args).await;
 
             // Add tool result to message history
             messages.push(json!({
