@@ -1,0 +1,33 @@
+{% if users.is_empty() %}
+<p class="empty-state">
+    <span class="empty-title">No users yet</span>
+    Add someone with the form to see them here.
+</p>
+{% else %}
+<p class="list-count">
+    {{ users.len() }} {% if users.len() == 1 %}user{% else %}users{% endif %}
+</p>
+<ul class="user-list" role="list">
+    {% for user in users %}
+    <li class="user-row">
+        <span class="avatar" aria-hidden="true">{{ user.initial() }}</span>
+        <span class="user-details">
+            <span class="user-name">{{ user.name }}</span>
+            <span class="user-email">{{ user.email }}</span>
+        </span>
+        <button
+            class="btn btn-ghost"
+            type="button"
+            hx-delete="/users/{{ user.id }}"
+            hx-target="#user-list"
+            hx-swap="innerHTML"
+            hx-confirm="Remove {{ user.name }}?"
+            hx-disabled-elt="this"
+            aria-label="Remove {{ user.name }}"
+        >
+            Remove
+        </button>
+    </li>
+    {% endfor %}
+</ul>
+{% endif %}
