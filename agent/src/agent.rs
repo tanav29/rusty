@@ -1,32 +1,17 @@
-use serde::{Deserialize, Serialize};
+use colored::Colorize;
 use serde_json::{Value, json};
 
 use crate::tools::{execute_tool, get_tools};
 
-#[derive(Serialize, Deserialize)]
-struct Message {
-    role: String,
-    content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_calls: Option<Vec<Value>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-}
-
-async fn run_agent(goal: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) async fn run_agent(
+    messages: &mut Vec<Value>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let client = reqwest::Client::new();
     let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_else(|_| "hello".to_string());
 
-    let mut messages: Vec<Value> = vec![
-        json!({"role": "system", "content": "You are a helpful assistant. Use tools when needed."}),
-        json!({"role": "user", "content": goal}),
-    ];
+    let max_iterations = 20; // loop count
 
-    let max_iterations = 10; // loop count
-
-    for iteration in 0..max_iterations {
+    for _iteration in 0..max_iterations {
         // Call the LLM
         let response = client
             .post("http://localhost:9931/v1/chat/completions")
@@ -38,40 +23,60 @@ async fn run_agent(goal: &str) -> Result<String, Box<dyn std::error::Error>> {
                 "tool_choice": "auto",
             }))
             .send()
-            .await?
-            .json::<Value>()
             .await?;
 
-        let choice = &response["choices"][0];
+        let status = response.status();
+        let response = response.json::<Value>().await?;
+
+        if !status.is_success() {
+            let detail = response["error"]["message"]
+                .as_str()
+                .or_else(|| response["error"].as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| response.to_string());
+            return Err(format!("API request failed ({status}): {detail}").into());
+        }
+
+        let choice = response["choices"]
+            .get(0)
+            .ok_or("API response contained no choices")?;
         let message = &choice["message"];
-        let finish_reason = choice["finish_reason"].as_str().unwrap_or("");
 
         // Add the assistant's response to history
         messages.push(message.clone());
 
-        // If no tool calls : we're done
-        if finish_reason == "stop" || message["tool_calls"].is_null() {
+        // If there are no tool calls, we're done
+        let tool_calls = message["tool_calls"].as_array();
+        if tool_calls.is_none_or(|calls| calls.is_empty()) {
             let content = message["content"].as_str().unwrap_or("").to_string();
             return Ok(content);
         }
 
         // Execute tool calls
-        let tool_calls = message["tool_calls"].as_array().unwrap();
-
-        for tool_call in tool_calls {
+        for tool_call in tool_calls.unwrap() {
             let tool_call_id = tool_call["id"].as_str().unwrap_or("");
             let function_name = tool_call["function"]["name"].as_str().unwrap_or("");
             let args_str = tool_call["function"]["arguments"].as_str().unwrap_or("{}");
-            let args: Value = serde_json::from_str(args_str)?;
+
+            let args: Value = match serde_json::from_str(args_str) {
+                Ok(args) => args,
+                Err(err) => {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tool_call_id,
+                        "content": json!({"error": format!("invalid tool arguments: {err}")}).to_string(),
+                    }));
+                    continue;
+                }
+            };
 
             println!(
-                "[Iteration {}] Calling tool: {}({:?})",
-                iteration + 1,
-                function_name,
-                args
+                "  {} ({:?})",
+                function_name.black().bold(),
+                args, // on the few options like query, command, path
             );
 
-            let result = execute_tool(function_name, &args);
+            let result = execute_tool(function_name, &args).await;
 
             // Add tool result to message history
             messages.push(json!({
