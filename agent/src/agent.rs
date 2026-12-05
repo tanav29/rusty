@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use colored::Colorize;
 use serde_json::{Value, json};
 
@@ -6,6 +8,7 @@ use crate::ui::{Markdown, Spinner};
 
 pub(crate) async fn run_agent(
     messages: &mut Vec<Value>,
+    working_directory: &Path,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let client = reqwest::Client::new();
     let api_key = std::env::var("OPENAI_API_KEY").unwrap_or_else(|_| "local".to_string());
@@ -152,7 +155,7 @@ pub(crate) async fn run_agent(
             };
 
             let spinner = Spinner::start(function_name.to_string());
-            let result = execute_tool(function_name, &args).await;
+            let result = execute_tool(function_name, &args, working_directory).await;
             spinner.stop();
 
             let failed = serde_json::from_str::<Value>(&result)

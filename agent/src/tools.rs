@@ -1,7 +1,15 @@
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use serde_json::{Value, json};
+
+#[cfg(windows)]
+pub(crate) const COMMAND_SHELL: &str = "cmd.exe";
+#[cfg(not(windows))]
+pub(crate) const COMMAND_SHELL: &str = "sh";
 
 const MAX_OUTPUT: usize = 20_000;
 
@@ -12,7 +20,7 @@ pub(crate) fn get_tools() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_command",
-                "description": "Run a shell command and return its stdout, stderr and exit code.",
+                "description": format!("Run a {COMMAND_SHELL} command from the directory where the agent was launched and return its stdout, stderr and exit code."),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -100,9 +108,9 @@ pub(crate) fn get_tools() -> Vec<Value> {
     ]
 }
 
-pub(crate) async fn execute_tool(name: &str, args: &Value) -> String {
+pub(crate) async fn execute_tool(name: &str, args: &Value, working_directory: &Path) -> String {
     match name {
-        "run_command" => run_command(args),
+        "run_command" => run_command(args, working_directory),
         "read_file" => read_file(args),
         "write_file" => write_file(args),
         "edit_file" => edit_file(args),
@@ -132,18 +140,25 @@ fn truncate(text: &str, limit: usize) -> String {
     truncated
 }
 
-fn run_command(args: &Value) -> String {
-    let command = arg(args, &["command"]).unwrap_or("").trim();
-    if command.is_empty() {
+fn run_command(args: &Value, working_directory: &Path) -> String {
+    let command = arg(args, &["command"]).unwrap_or("");
+    if command.trim().is_empty() {
         return error("missing required argument: command");
     }
 
-    #[cfg(windows)]
-    let output = Command::new("cmd").args(["/C", command]).output();
-    #[cfg(not(windows))]
-    let output = Command::new("sh").args(["-c", command]).output();
+    let mut shell = Command::new(COMMAND_SHELL);
+    shell.current_dir(working_directory);
 
-    match output {
+    // cmd.exe uses its own quoting rules. /S removes the outer quotes so
+    // the command's inner quotes reach the shell intact. /D disables AutoRun.
+    #[cfg(windows)]
+    shell
+        .args(["/D", "/S", "/C"])
+        .raw_arg(format!("\"{command}\""));
+    #[cfg(not(windows))]
+    shell.args(["-c", command]);
+
+    match shell.output() {
         Ok(output) => json!({
             "command": command,
             "exit_code": output.status.code(),
@@ -151,7 +166,10 @@ fn run_command(args: &Value) -> String {
             "stderr": truncate(&String::from_utf8_lossy(&output.stderr), MAX_OUTPUT),
         })
         .to_string(),
-        Err(err) => error(format!("failed to run command: {err}")),
+        Err(err) => error(format!(
+            "failed to run {COMMAND_SHELL} in {}: {err}",
+            working_directory.display()
+        )),
     }
 }
 
@@ -388,9 +406,22 @@ mod tests {
     }
 
     #[test]
-    fn run_command_captures_output() {
-        let result = run_command(&json!({"command": "echo hi"}));
-        assert!(result.contains("\"exit_code\":0"));
-        assert!(result.contains("hi"));
+    fn run_command_reads_quoted_relative_path_from_working_directory() {
+        let directory = temp_path("working directory");
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("with spaces.txt");
+        std::fs::write(&file, "hello\n").unwrap();
+
+        #[cfg(windows)]
+        let command = r#"type "with spaces.txt" && exit /b 17"#;
+        #[cfg(not(windows))]
+        let command = r#"cat "with spaces.txt" && exit 17"#;
+        let result = run_command(&json!({"command": command}), &directory);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["exit_code"], 17, "{result}");
+        assert_eq!(result["stdout"].as_str().unwrap().trim(), "hello");
     }
 }

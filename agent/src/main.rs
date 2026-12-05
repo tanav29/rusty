@@ -13,9 +13,18 @@ use serde_json::{Value, json};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut messages: Vec<Value> = vec![
-        json!({"role": "system", "content": "You are a helpful assistant. Use tools when needed."}),
-    ];
+    let working_directory = std::env::current_dir()?;
+    let system_prompt = format!(
+        "You are a helpful assistant. Use tools when needed.\n\
+         Operating system: {os}\n\
+         Command shell: {shell}\n\
+         Current working directory: {directory}\n\
+         Write run_command commands using this shell's syntax. Each command starts in the working directory above. Relative file paths are resolved from that directory.",
+        os = std::env::consts::OS,
+        shell = tools::COMMAND_SHELL,
+        directory = working_directory.display(),
+    );
+    let mut messages: Vec<Value> = vec![json!({"role": "system", "content": system_prompt})];
 
     loop {
         println!();
@@ -32,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         messages.push(json!({"role": "user", "content": query}));
 
-        match run_agent(&mut messages).await {
+        match run_agent(&mut messages, &working_directory).await {
             Ok(answer) => {
                 if !answer.is_empty() {
                     print_message(&answer);
